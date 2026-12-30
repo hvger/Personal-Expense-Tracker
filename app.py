@@ -1,7 +1,11 @@
+import csv
+import io
+import math
 import os
 import json
 import uuid
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 import pandas as pd
@@ -29,26 +33,95 @@ sheet = gc.open(SHEET_NAME).sheet1
 # -----------------------------
 def load_expenses():
     """Load expenses from Google Sheet"""
+    if sheet is None:
+        raise RuntimeError("Google Sheets is not connected")
+
+    records = sheet.get_all_records()
+    expenses = []
+    for rec in records:
+        # Handle missing fields and type conversions
+        rec['isReimbursement'] = bool(rec.get('isReimbursement', False))
+        rec['reimbursementAmount'] = float(rec.get('reimbursementAmount', 0)) if rec.get('reimbursementAmount') else 0.0
+        rec['amount'] = float(rec.get('amount', 0))
+        expenses.append(rec)
+    # Sort by timestamp descending
+    expenses.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+    print(f"✅ Loaded {len(expenses)} expenses from Google Sheets")
+    return expenses
+
+def parse_expenses_csv(uploaded_file):
+    """Validate and convert supported CSV rows to expense fields."""
+    text_stream = io.TextIOWrapper(uploaded_file.stream, encoding='utf-8-sig', newline='')
     try:
-        if sheet is None:
-            print("Sheet not initialized")
-            return []
-            
-        records = sheet.get_all_records()
-        expenses = []
-        for rec in records:
-            # Handle missing fields and type conversions
-            rec['isReimbursement'] = bool(rec.get('isReimbursement', False))
-            rec['reimbursementAmount'] = float(rec.get('reimbursementAmount', 0)) if rec.get('reimbursementAmount') else 0.0
-            rec['amount'] = float(rec.get('amount', 0))
-            expenses.append(rec)
-        # Sort by timestamp descending
-        expenses.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
-        print(f"✅ Loaded {len(expenses)} expenses from Google Sheets")
-        return expenses
-    except Exception as e:
-        print(f"❌ Error loading expenses: {e}")
-        return []
+        reader = csv.DictReader(text_stream, strict=True)
+        if not reader.fieldnames:
+            raise ValueError("The CSV file is empty or has no header row")
+
+        headers = {}
+        for header in reader.fieldnames:
+            if not header or not header.strip():
+                continue
+            normalized_header = ' '.join(header.strip().casefold().split())
+            if normalized_header in headers:
+                raise ValueError(f"Duplicate CSV column: {header.strip()}")
+            headers[normalized_header] = header
+
+        date_header = headers.get('date')
+        description_header = headers.get('description')
+        amount_header = next(
+            (headers[name] for name in ('amount (£)', 'amount', 'amount (gbp)') if name in headers),
+            None
+        )
+        category_header = headers.get('category')
+        if not all((date_header, description_header, amount_header, category_header)):
+            raise ValueError("CSV must include Date, Description, Amount (£), and Category columns")
+
+        parsed_expenses = []
+        for row_number, row in enumerate(reader, start=2):
+            if None in row:
+                raise ValueError(f"Row {row_number} has more values than the header")
+            if not any(str(value or '').strip() for value in row.values()):
+                continue
+
+            description = (row.get(description_header) or '').strip()
+            amount_text = (row.get(amount_header) or '').strip().replace('£', '').replace(',', '')
+            category = (row.get(category_header) or '').strip()
+            date_text = (row.get(date_header) or '').strip()
+            if not description or not amount_text or not category or not date_text:
+                raise ValueError(f"Row {row_number} is missing a required value")
+
+            parsed_date = None
+            for date_format in ('%d/%m/%Y', '%Y-%m-%d'):
+                try:
+                    parsed_date = datetime.strptime(date_text, date_format)
+                    break
+                except ValueError:
+                    continue
+            if parsed_date is None:
+                raise ValueError(f"Row {row_number} has an invalid date; use DD/MM/YYYY or YYYY-MM-DD")
+
+            try:
+                amount = Decimal(amount_text)
+            except InvalidOperation:
+                raise ValueError(f"Row {row_number} has an invalid amount")
+            amount_value = float(amount)
+            if not amount.is_finite() or not math.isfinite(amount_value) or amount < 0:
+                raise ValueError(f"Row {row_number} has an invalid amount")
+
+            parsed_expenses.append({
+                'description': description,
+                'amount': amount_value,
+                'category': category,
+                'date': parsed_date.strftime('%Y-%m-%d'),
+                'isReimbursement': False,
+                'reimbursementAmount': 0.0
+            })
+
+        if not parsed_expenses:
+            raise ValueError("The CSV file contains no expense rows")
+        return parsed_expenses
+    finally:
+        text_stream.detach()
 
 def save_expenses(expenses):
     """Save all expenses to Google Sheet"""
@@ -107,6 +180,38 @@ def get_expenses():
     except Exception as e:
         print(f"❌ Error in GET /api/expenses: {e}")
         return jsonify({'error': 'Failed to load expenses'}), 500
+
+@app.route('/api/expenses/import', methods=['POST'])
+def import_expenses():
+    uploaded_file = request.files.get('file')
+    if uploaded_file is None or not uploaded_file.filename:
+        return jsonify({'error': 'Select a CSV file to import'}), 400
+    if not uploaded_file.filename.lower().endswith('.csv'):
+        return jsonify({'error': 'The uploaded file must be a CSV'}), 400
+
+    try:
+        imported_expenses = parse_expenses_csv(uploaded_file)
+    except (ValueError, csv.Error, UnicodeError) as e:
+        return jsonify({'error': str(e)}), 400
+
+    try:
+        timestamp = datetime.now().isoformat()
+        for expense in imported_expenses:
+            expense['id'] = str(uuid.uuid4())
+            expense['timestamp'] = timestamp
+
+        expenses = load_expenses()
+        expenses = imported_expenses + expenses
+        if not save_expenses(expenses):
+            return jsonify({'error': 'Failed to save imported expenses to Google Sheets'}), 500
+
+        return jsonify({
+            'importedCount': len(imported_expenses),
+            'expenses': imported_expenses
+        }), 201
+    except Exception as e:
+        print(f"❌ Error in POST /api/expenses/import: {e}")
+        return jsonify({'error': 'Failed to import expenses'}), 500
 
 @app.route('/api/expenses', methods=['POST'])
 def add_expense():

@@ -110,6 +110,8 @@ const MonthlyCalendar = ({ value, onChange, availableMonths, onClose }) => {
 
 const ExpenseTracker = () => {
   const [expenses, setExpenses] = useState([]);
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
+  const csvFileInputRef = useRef(null);
   const [editingExpense, setEditingExpense] = useState(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDuplicateModal, setShowDuplicateModal] = useState(false)
@@ -334,6 +336,43 @@ const ExpenseTracker = () => {
       }
     } catch (error) {
       console.error('Error loading expenses:', error);
+    }
+  };
+
+  const importExpensesFromCsv = async (event) => {
+    event.preventDefault();
+    const file = csvFileInputRef.current?.files?.[0];
+    if (!file) {
+      addToast('Please select a CSV file', 'error');
+      return;
+    }
+
+    const uploadData = new FormData();
+    uploadData.append('file', file);
+    setIsImportingCsv(true);
+
+    try {
+      const response = await fetch('/api/expenses/import', {
+        method: 'POST',
+        body: uploadData
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        addToast(result.error || 'Failed to import expenses', 'error');
+        return;
+      }
+
+      setExpenses(currentExpenses => [...result.expenses, ...currentExpenses]);
+      if (csvFileInputRef.current) {
+        csvFileInputRef.current.value = '';
+      }
+      addToast(`Successfully imported ${result.importedCount} expenses`, 'success');
+    } catch (error) {
+      console.error('Error importing expenses:', error);
+      addToast('Failed to import expenses', 'error');
+    } finally {
+      uploadData.delete('file');
+      setIsImportingCsv(false);
     }
   };
 
@@ -3067,6 +3106,32 @@ const ExpenseTracker = () => {
                   Add Expense
                 </button>
               </div>
+            </div>
+            <div className="bg-white rounded-xl shadow-lg p-6 mt-6">
+              <h2 className="text-xl font-semibold text-gray-800 mb-2">Import Expenses from CSV</h2>
+              <p className="text-sm text-gray-600 mb-4">
+                CSV columns: Date, Description, Amount (£), Category. Dates may use DD/MM/YYYY or YYYY-MM-DD.
+              </p>
+              <form onSubmit={importExpensesFromCsv} className="space-y-4">
+                <label htmlFor="csv-expense-file" className="block text-sm font-medium text-gray-700">
+                  Choose a CSV file
+                </label>
+                <input
+                  ref={csvFileInputRef}
+                  id="csv-expense-file"
+                  type="file"
+                  accept=".csv,text/csv"
+                  required
+                  className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-lg file:border-0 file:bg-blue-50 file:px-4 file:py-2 file:font-medium file:text-blue-700 hover:file:bg-blue-100"
+                />
+                <button
+                  type="submit"
+                  disabled={isImportingCsv}
+                  className="w-full bg-green-600 text-white py-2 px-4 rounded-lg hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-60 transition-colors duration-200"
+                >
+                  {isImportingCsv ? 'Importing...' : 'Upload CSV'}
+                </button>
+              </form>
             </div>
           </div>
 

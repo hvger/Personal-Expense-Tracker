@@ -39,6 +39,12 @@ Instead, it will copy all the configuration files and the transitive dependencie
 
 You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
 
+## Importing expenses from CSV
+
+Use **Import Expenses from CSV** in the app to import a `.csv` file. The file must have `Date`, `Description`, `Amount (£)` (or `Amount`), and `Category` columns. Dates can be `DD/MM/YYYY` or `YYYY-MM-DD`, and amounts may include a pound sign or thousands separators. The whole file is validated before any expenses are added to Google Sheets.
+
+The app does not persist the uploaded file. After a successful import, it clears the selected file from the browser form; browsers do not allow a web app to delete the original file from the user's device.
+
 ## Learn More
 
 You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
